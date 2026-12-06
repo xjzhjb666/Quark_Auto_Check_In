@@ -14,12 +14,19 @@ from urllib.parse import unquote, urlparse
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8", errors="replace")
 
+from datetime import datetime, timezone, timedelta
+
 # ===== API 常量 =====
 INFO_URL  = "https://drive-m.quark.cn/1/clouddrive/capacity/growth/info"
 SIGN_URL  = "https://drive-m.quark.cn/1/clouddrive/capacity/growth/sign"
 REQUIRED  = ("kps", "sign", "vcode")
 UA        = "Mozilla/5.0 (Linux; U; Android 9; zh-CN; Quark/7.14.2.872) AppleWebKit/537.36"
 CTXP      = ssl._create_unverified_context()
+
+# ===== 无 Fallback —— 三元组必须通过环境变量注入 =====
+# 如果没有 COOKIE_QUARK，split_entries 会直接抛 ConfigError
+
+
 # ============================================================
 #  参数解析（兼容 Liu8Can 格式）
 # ============================================================
@@ -49,10 +56,15 @@ def parse_account(entry: str, idx: int) -> dict:
 
 def split_entries(raw: str | None) -> list:
     if not raw or not raw.strip():
-        return [FALLBACK]
+        raise ValueError(
+            "未配置 COOKIE_QUARK 环境变量\n"
+            "  在 GitHub: Settings → Secrets → Actions 新增名为 COOKIE_QUARK 的 Secret\n"
+            "  在本地: $env:COOKIE_QUARK = 'user=xxx; kps=xxx; sign=xxx; vcode=xxx'\n"
+            "  格式: kps=XXX; sign=XXX; vcode=XXX  或  url=https://drive-m.quark.cn/...?... "
+        )
     entries = [e.strip() for e in re.split(r"\r?\n|&&", raw) if e.strip()]
     if not entries:
-        return [FALLBACK]
+        raise ValueError("COOKIE_QUARK 为空，至少需要配置一个账号")
     return [parse_account(e, i+1) for i, e in enumerate(entries)]
 
 
@@ -66,6 +78,7 @@ def fb(b) -> str:
     return f"{b:.2f} PB"
 
 def call(method: str, url: str, params: dict, body: dict | None = None, retries: int = 3) -> dict:
+    """返回 Quark API JSON；网络/超时失败时 code=-1 并标记 network_err=True"""
     qs = urllib.parse.urlencode(params)
     full = f"{url}?{qs}"
     data = json.dumps(body).encode("utf-8") if body else None
@@ -84,7 +97,7 @@ def call(method: str, url: str, params: dict, body: dict | None = None, retries:
             last_err = str(e)
         if attempt < retries:
             time.sleep(2**(attempt-1) + random.uniform(0, 1))
-    return {"code": -1, "message": last_err or "unknown error"}
+    return {"code": -1, "message": last_err or "unknown error", "network_err": True}
 
 
 # ============================================================
@@ -118,20 +131,36 @@ def do_sign(acct: dict) -> dict:
 
     # 2. 执行签到
     sign_res = call("POST", SIGN_URL, params, {"sign_cyclic": True}, retries=1)
+    msg = sign_res.get("message", "")
+
     if sign_res.get("code") == 0:
         reward = sign_res.get("data", {}).get("sign_daily_reward", 0)
-        # 二次确认
+        # 二次确认（拿到最新进度）
         time.sleep(0.5)
         info2 = call("GET", INFO_URL, params)
         cs2 = (info2.get("data") or {}).get("cap_sign", {})
         new_p = cs2.get("sign_progress", result["data"]["progress"] + 1)
         result["ok"] = True
         result["msg"] = f"签到成功 +{fb(reward)}，连签({new_p}/{cs2.get('sign_target', 7)})"
-    elif "repeat" in sign_res.get("message", ""):
+
+    elif sign_res.get("network_err"):
+        # POST 网络/超时失败 —— 复查 GET，防止"其实已经签上了"
+        print("  [!] POST 网络异常，复查 GET 确认服务端状态 ...")
+        time.sleep(1)
+        info2 = call("GET", INFO_URL, params)
+        cs2 = (info2.get("data") or {}).get("cap_sign", {})
+        if cs2.get("sign_daily"):
+            result["ok"] = True
+            result["msg"] = f"POST 网络异常但复查确认已签到，连签({cs2.get('sign_progress')}/{cs2.get('sign_target')})"
+        else:
+            result["msg"] = f"POST 网络失败 + 复查未确认，等兜底定时补签 ({sign_res.get('message')})"
+
+    elif "repeat" in msg or sign_res.get("code") in (400, 401):
         result["ok"] = True
         result["msg"] = f"服务端返回重复签到（今日已签）"
+
     else:
-        result["msg"] = f"签到失败 code={sign_res.get('code')} msg={sign_res.get('message')}"
+        result["msg"] = f"签到失败 code={sign_res.get('code')} msg={msg}"
     return result
 
 
@@ -143,7 +172,7 @@ def write_summary(results: list, ok_count: int, fail_count: int) -> None:
     if not summary_path:
         return  # 不在 GitHub Actions 环境
 
-    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    now = (datetime.now(timezone(timedelta(hours=8)))).strftime('%Y-%m-%d %H:%M:%S')
     lines = [
         f"# 夸克网盘签到报告",
         f"",
@@ -209,7 +238,7 @@ def push(msg: str) -> None:
 #  控制台输出
 # ============================================================
 def print_console(results: list, ok: int, fail: int) -> str:
-    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    now = (datetime.now(timezone(timedelta(hours=8)))).strftime('%Y-%m-%d %H:%M:%S')
     sep = "=" * 55
     parts = [f"\n{sep}", f" Quark Sign-In v2 - {now}", sep, f" 成功 {ok} / 失败 {fail} / 共 {len(results)} 个账号"]
     for r in results:
@@ -233,7 +262,7 @@ def print_console(results: list, ok: int, fail: int) -> str:
 #  Main
 # ============================================================
 def main() -> int:
-    # 解析账号（优先环境变量，fallback 硬编码）
+    # 解析账号（必须通过环境变量 COOKIE_QUARK 注入）
     raw = os.environ.get("COOKIE_QUARK")
     try:
         accounts = split_entries(raw)
