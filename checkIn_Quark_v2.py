@@ -20,16 +20,6 @@ SIGN_URL  = "https://drive-m.quark.cn/1/clouddrive/capacity/growth/sign"
 REQUIRED  = ("kps", "sign", "vcode")
 UA        = "Mozilla/5.0 (Linux; U; Android 9; zh-CN; Quark/7.14.2.872) AppleWebKit/537.36"
 CTXP      = ssl._create_unverified_context()
-
-# ===== Fallback 三元组（没配置环境变量时用）=====
-FALLBACK = {
-    "kps":  "AASC/jMjXRA56Z1ByUtk0xVTrq7DHyDWDxu77lyIVN9YSOWi8L4xJQX+ux+9LTF+MLOu7QAYicV48QDvZno5sCDHiXmtmIVP/Mt1n3DDs+7+9w==",
-    "sign": "AAQIgYgwTA6MwOjXFBs9ZQYBRnQ04ouZ3cyT+d/Ens1ajUOMIGKYZsC4ugkIB4AQhPU=",
-    "vcode": "1796390527010",
-    "user": "默认账号",
-}
-
-
 # ============================================================
 #  参数解析（兼容 Liu8Can 格式）
 # ============================================================
